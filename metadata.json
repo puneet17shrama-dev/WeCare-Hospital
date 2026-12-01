@@ -1,0 +1,8 @@
+{
+  "name": "WeCare Hospital",
+  "description": "Modern multi-specialty hospital featuring clinical departments, board-certified physicians, and online appointment booking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

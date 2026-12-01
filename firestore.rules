@@ -1,0 +1,280 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'puneet17shrama@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Entity Validators (synchronized verbatim with firebase-blueprint.json)
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'phone', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'phone', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.fullName is string
+        && data.fullName.size() >= 2
+        && data.fullName.size() <= 100
+        && data.email is string
+        && data.email.size() >= 5
+        && data.email.size() <= 160
+        && data.email.matches('^[^ @]+@[^ @]+\\.[^ @]+$')
+        && data.phone is string
+        && data.phone.size() >= 7
+        && data.phone.size() <= 30
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppointment(data, appointmentId) {
+      return data.keys().hasAll([
+          'id',
+          'userId',
+          'referenceCode',
+          'departmentId',
+          'doctorId',
+          'dateISO',
+          'timeSlot',
+          'visitType',
+          'patientName',
+          'patientPhone',
+          'patientEmail',
+          'reason',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'userId',
+          'referenceCode',
+          'departmentId',
+          'doctorId',
+          'dateISO',
+          'timeSlot',
+          'visitType',
+          'patientName',
+          'patientPhone',
+          'patientEmail',
+          'reason',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id is string
+        && isValidId(data.id)
+        && data.id == appointmentId
+        && data.userId is string
+        && isValidId(data.userId)
+        && (data.userId == request.auth.uid || isAdmin())
+        && data.referenceCode is string
+        && data.referenceCode.size() >= 4
+        && data.referenceCode.size() <= 20
+        && data.referenceCode.matches('^WC-[0-9]{4,8}$')
+        && data.departmentId in ['cardiology', 'neurology', 'orthopedics', 'pediatrics', 'dermatology', 'oncology']
+        && data.doctorId is string
+        && data.doctorId.size() >= 3
+        && data.doctorId.size() <= 80
+        && data.doctorId.matches('^[a-z0-9\\-]+$')
+        && data.dateISO is string
+        && data.dateISO.size() == 10
+        && data.dateISO.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.timeSlot is string
+        && data.timeSlot.size() >= 7
+        && data.timeSlot.size() <= 10
+        && data.timeSlot.matches('^(0[1-9]|1[0-2]):[0-5][0-9] (AM|PM)$')
+        && data.visitType in ['In-Person', 'Video Consultation']
+        && data.patientName is string
+        && data.patientName.size() >= 2
+        && data.patientName.size() <= 100
+        && data.patientPhone is string
+        && data.patientPhone.size() >= 7
+        && data.patientPhone.size() <= 30
+        && data.patientEmail is string
+        && data.patientEmail.size() >= 5
+        && data.patientEmail.size() <= 160
+        && data.patientEmail.matches('^[^ @]+@[^ @]+\\.[^ @]+$')
+        && data.reason is string
+        && data.reason.size() <= 300
+        && data.status in ['Confirmed', 'Cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection 0: /admins/{adminId}
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isOwner(adminId);
+      allow list, write: if false;
+    }
+
+    // Collection 1: /users/{userId}
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+
+      allow delete: if false;
+
+      // Collection 2: /users/{userId}/private/{docId} (PII Isolation + Master Gate)
+      match /private/{docId} {
+        allow get: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isOwner(userId);
+        allow list: if false;
+
+        allow create: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateProfile(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isValidUserPrivateProfile(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'phone', 'updatedAt'])
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if false;
+      }
+    }
+
+    // Collection 3: /appointments/{appointmentId}
+    match /appointments/{appointmentId} {
+      allow get: if isValidId(appointmentId)
+        && ((isVerifiedUser() && existing().userId == request.auth.uid) || isAdmin());
+
+      allow list: if (isVerifiedUser() && resource.data.userId == request.auth.uid)
+        || isAdmin();
+
+      allow create: if isValidId(appointmentId)
+        && isVerifiedUser()
+        && incoming().userId == request.auth.uid
+        && isValidAppointment(incoming(), appointmentId)
+        && incoming().status == 'Confirmed'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isValidId(appointmentId)
+        && isVerifiedUser()
+        && isValidAppointment(incoming(), appointmentId)
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().referenceCode == existing().referenceCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1 (Admin): Manage status, schedule, and visit details
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'departmentId',
+              'doctorId',
+              'dateISO',
+              'timeSlot',
+              'visitType',
+              'patientName',
+              'patientPhone',
+              'patientEmail',
+              'reason',
+              'status',
+              'updatedAt'
+            ]))
+          ||
+          // Tier 2 (Patient Owner): Reschedule while Confirmed
+          (existing().userId == request.auth.uid
+            && existing().status != 'Cancelled'
+            && incoming().status == 'Confirmed'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'departmentId',
+              'doctorId',
+              'dateISO',
+              'timeSlot',
+              'visitType',
+              'patientName',
+              'patientPhone',
+              'patientEmail',
+              'reason',
+              'updatedAt'
+            ]))
+          ||
+          // Tier 2 (Patient Owner): Cancel appointment (terminal state)
+          (existing().userId == request.auth.uid
+            && existing().status != 'Cancelled'
+            && incoming().status == 'Cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if false;
+    }
+  }
+}
