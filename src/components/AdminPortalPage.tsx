@@ -18,6 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { DEPARTMENTS, DOCTORS } from '../data/hospitalData';
+import { ApiRequestError, apiRequest } from '../lib/api';
 import { auth, googleProvider } from '../lib/firebase';
 import {
   subscribeToAllAppointments,
@@ -56,7 +57,9 @@ export function AdminPortalPage({
 }: AdminPortalPageProps) {
   const [adminStatusLoading, setAdminStatusLoading] = useState(true);
   const [passcodeConfigured, setPasscodeConfigured] = useState<boolean>(true);
+  const [authMode, setAuthMode] = useState<'env' | 'memory' | 'unconfigured'>('env');
   const [expectedAdminEmail, setExpectedAdminEmail] = useState<string>('puneet17shrama@gmail.com');
+  const [backendStatusError, setBackendStatusError] = useState('');
 
   const [emailInput, setEmailInput] = useState('');
   const [passcodeInput, setPasscodeInput] = useState('');
@@ -82,28 +85,39 @@ export function AdminPortalPage({
     let active = true;
     void (async () => {
       try {
-        const res = await fetch('/api/admin/status');
-        if (res.ok) {
-          const data = (await res.json()) as {
-            configured: boolean;
-            adminEmail: string;
-          };
-          if (active) {
-            setPasscodeConfigured(data.configured);
-            setExpectedAdminEmail(data.adminEmail);
-            setEmailInput((prev) => prev || data.adminEmail);
-          }
+        setBackendStatusError('');
+        const data = await apiRequest<{
+          configured: boolean;
+          mode?: 'env' | 'memory' | 'unconfigured';
+          adminEmail: string;
+        }>('/api/admin/status');
+
+        if (active) {
+          setPasscodeConfigured(data.configured);
+          setAuthMode(data.mode ?? (data.configured ? 'env' : 'unconfigured'));
+          setExpectedAdminEmail(data.adminEmail);
+          setEmailInput((prev) => prev || data.adminEmail);
         }
+
         if (adminToken) {
-          const sessionRes = await fetch('/api/admin/session', {
-            headers: { Authorization: `Bearer ${adminToken}` },
-          });
-          if (!sessionRes.ok && active) {
-            onSetAdminToken(null);
+          try {
+            await apiRequest<{ authenticated: boolean }>('/api/admin/session', {
+              headers: { Authorization: `Bearer ${adminToken}` },
+            });
+          } catch (sessionErr) {
+            if (active && sessionErr instanceof ApiRequestError && sessionErr.status === 401) {
+              onSetAdminToken(null);
+            }
           }
         }
-      } catch {
-        // Ignore network transient error
+      } catch (err) {
+        if (active) {
+          setBackendStatusError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to reach the admin authentication backend.'
+          );
+        }
       } finally {
         if (active) setAdminStatusLoading(false);
       }
@@ -162,22 +176,24 @@ export function AdminPortalPage({
     setSubmitting(true);
     try {
       const endpoint = passcodeConfigured ? '/api/admin/login' : '/api/admin/setup';
-      const res = await fetch(endpoint, {
+      const data = await apiRequest<{ token?: string; error?: string }>(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: cleanEmail, passcode: cleanPasscode }),
       });
-      const data = (await res.json()) as { token?: string; error?: string };
-      if (!res.ok || !data.token) {
+      if (!data.token) {
         setAuthError(data.error || 'Admin verification failed.');
         return;
       }
       setPasscodeConfigured(true);
+      setBackendStatusError('');
       setPasscodeInput('');
       setConfirmPasscodeInput('');
       onSetAdminToken(data.token);
-    } catch {
-      setAuthError('Unable to reach server authentication endpoint.');
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Unable to reach server authentication endpoint.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -303,20 +319,28 @@ export function AdminPortalPage({
                 </div>
               </div>
 
-              {authError && (
+              {(authError || backendStatusError) && (
                 <div className="flex items-start gap-2.5 p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 leading-relaxed">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                  <span>{authError}</span>
+                  <span>{authError || backendStatusError}</span>
                 </div>
               )}
 
               {/* Step 1: Server Passcode Verification (or First-Run Claim if ADMIN_PASSCODE unset) */}
               {!adminToken ? (
                 <form onSubmit={handleServerPasscodeSubmit} noValidate className="space-y-4">
-                  {!passcodeConfigured && (
+                  {!passcodeConfigured && !backendStatusError && (
                     <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed">
                       First-run setup: Set your admin portal passcode below (or configure{' '}
-                      <code className="font-mono">ADMIN_PASSCODE</code> in Settings → Secrets).
+                      <code className="font-mono">ADMIN_PASSCODE</code> in backend environment
+                      variables).
+                    </div>
+                  )}
+                  {passcodeConfigured && authMode === 'memory' && !backendStatusError && (
+                    <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                      Running with an in-memory passcode. Configure{' '}
+                      <code className="font-mono">ADMIN_PASSCODE</code> on your backend host for
+                      persistence across restarts.
                     </div>
                   )}
 
